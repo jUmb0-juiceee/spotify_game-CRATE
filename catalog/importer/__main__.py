@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 
 import psycopg
 
+from .artist_catalog import import_artists
 from .control_report import write_control_report
 from .publish import publish
 from .snapshot import ImportSourceError, archive_members, indexed_members, read_snapshot
@@ -22,14 +23,20 @@ def _arguments():
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser("inspect", help="показать версию схемы, размер и SHA-256")
     scan = commands.add_parser("scan", help="собрать и проверить выборку без записи в PostgreSQL")
-    for command in (inspect, scan):
+    artists = commands.add_parser("artist-catalog", help="импортировать только метаданные артистов")
+    for command in (inspect, scan, artists):
         command.add_argument("--archive", required=True, type=Path)
         command.add_argument("--sha256", help="SHA-256 из отдельно проверенного манифеста")
     scan.add_argument("--artists", required=True, type=Path, help="текстовый файл, один MBID на строку")
     scan.add_argument("--work-dir", required=True, type=Path, help="каталог отчёта и чекпоинтов")
     scan.add_argument("--fixture", action="store_true", help="пометить выгрузку как искусственную")
-    scan.add_argument("--archive-threads", type=int, choices=range(1, 9), default=1,
-                      help="потоки чтения bzip2. Для значения больше 1 нужен пакет fast-import")
+    for command in (scan, artists):
+        command.add_argument("--archive-threads", type=int, choices=range(1, 9), default=1,
+                             help="потоки чтения bzip2. Для значения больше 1 нужен пакет fast-import")
+    artists.add_argument("--work-dir", required=True, type=Path, help="каталог индекса архива")
+    artists.add_argument("--candidates", required=True, type=Path)
+    artists.add_argument("--output", required=True, type=Path)
+    artists.add_argument("--preview", action="store_true", help="JSON со сверкой, без записи в PostgreSQL")
     command = commands.add_parser("publish", help="явно опубликовать проверенную рабочую выборку")
     command.add_argument("--work-dir", required=True, type=Path)
     report = commands.add_parser("report", help="подготовить CSV и HTML для ручной проверки")
@@ -52,6 +59,23 @@ def _index_archive(reader, snapshot, workspace):
         temporary.replace(index)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _archive_reader(stack, args, snapshot):
+    if args.archive_threads == 1:
+        return archive_members
+    try:
+        from indexed_bzip2 import IndexedBzip2File
+    except ImportError as exc:
+        raise ImportSourceError("Установите дополнение fast-import или используйте один поток") from exc
+    emit("archive_index_started", threads=args.archive_threads)
+    reader = stack.enter_context(closing(IndexedBzip2File(str(snapshot.path), parallelization=args.archive_threads)))
+    _index_archive(reader, snapshot, args.work_dir)
+    reader.seek(0)
+    archive = stack.enter_context(tarfile.open(fileobj=reader, mode="r:"))
+    archive.getmembers()
+    emit("archive_index_ready", members=len(archive.members))
+    return partial(indexed_members, archive)
 
 
 def main():
@@ -80,26 +104,18 @@ def main():
             print(json.dumps(info))
             return 0
 
-        artists = parse_artists(args.artists)
         args.work_dir.mkdir(parents=True, exist_ok=True)
         with ExitStack() as stack:
+            if args.command == "artist-catalog":
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                members = _archive_reader(stack, args, snapshot)
+                totals = import_artists(snapshot, members, args.candidates, args.output, preview=args.preview)
+                print(json.dumps(info | {"report": str(args.output), "counts": totals}))
+                return 0
+            artists = parse_artists(args.artists)
             connection = stack.enter_context(closing(open_work(args.work_dir / "staging.sqlite3")))
             initialize(connection, snapshot, artists, args.fixture)
-            members = archive_members
-            if args.archive_threads > 1:
-                try:
-                    from indexed_bzip2 import IndexedBzip2File
-                except ImportError as exc:
-                    raise ImportSourceError("Установите дополнение fast-import или используйте один поток") from exc
-                emit("archive_index_started", threads=args.archive_threads)
-                reader = stack.enter_context(closing(IndexedBzip2File(str(snapshot.path),
-                                                                      parallelization=args.archive_threads)))
-                _index_archive(reader, snapshot, args.work_dir)
-                reader.seek(0)
-                archive = stack.enter_context(tarfile.open(fileobj=reader, mode="r:"))
-                archive.getmembers()
-                emit("archive_index_ready", members=len(archive.members))
-                members = partial(indexed_members, archive)
+            members = _archive_reader(stack, args, snapshot)
             for name, projections in PHASES.items():
                 extract_phase(connection, snapshot, name, projections, members)
             assess(connection)

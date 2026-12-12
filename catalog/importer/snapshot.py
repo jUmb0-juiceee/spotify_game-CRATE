@@ -26,6 +26,9 @@ LAYOUT = {
               "end_date_year end_date_month end_date_day type area gender comment "
               "edits_pending last_updated ended begin_area end_area",
     "artist_type": "id name parent child_order description gid",
+    "artist_alias": "id artist name locale edits_pending last_updated type sort_name "
+                    "begin_date_year begin_date_month begin_date_day end_date_year end_date_month "
+                    "end_date_day primary_for_locale ended",
     "artist_credit": "id name artist_count ref_count created edits_pending gid",
     "artist_credit_name": "artist_credit position artist name join_phrase",
     "recording": "id gid name artist_credit length comment edits_pending last_updated video",
