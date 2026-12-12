@@ -6,6 +6,7 @@
   "engines": { "node": "24.x" },
   "scripts": {
     "dev": "vite",
+    "preview": "vite preview",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run"
   },

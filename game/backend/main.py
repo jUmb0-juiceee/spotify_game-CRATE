@@ -7,7 +7,8 @@ from pydantic import BaseModel
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 
-from .config import DatabaseSettings
+from .config import AppSettings
+from .auth import router
 
 
 READINESS_QUERY = text(
@@ -25,7 +26,9 @@ class HealthCheck(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    url = DatabaseSettings().database_url(user="crate_app")
+    settings = AppSettings()
+    app.state.settings = settings
+    url = settings.database_url(user="crate_app")
     engine = create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 3})
     app.state.database = engine
     try:
@@ -35,6 +38,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="CRATE API", lifespan=lifespan)
+app.include_router(router)
+
+
+@app.middleware("http")
+async def protect_auth_responses(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @app.get("/api/health/live", response_model=HealthCheck)
