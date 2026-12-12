@@ -1,0 +1,57 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Literal
+
+from fastapi import FastAPI, Request, Response
+from pydantic import BaseModel
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
+
+from .config import DatabaseSettings
+
+
+READINESS_QUERY = text(
+    """
+    SELECT count(*) = 2 AND coalesce(bool_and(has_schema_privilege(oid, 'USAGE')), false)
+    FROM pg_namespace
+    WHERE nspname IN ('music', 'game')
+    """
+)
+
+
+class HealthCheck(BaseModel):
+    status: Literal["ok", "unavailable"]
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    url = DatabaseSettings().database_url(user="crate_app")
+    engine = create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 3})
+    app.state.database = engine
+    try:
+        yield
+    finally:
+        engine.dispose()
+
+
+app = FastAPI(title="CRATE API", lifespan=lifespan)
+
+
+@app.get("/api/health/live", response_model=HealthCheck)
+def liveness() -> HealthCheck:
+    return HealthCheck(status="ok")
+
+
+@app.get("/api/health/ready", responses={503: {"model": HealthCheck}})
+def readiness(request: Request, response: Response) -> HealthCheck:
+    try:
+        with request.app.state.database.connect() as connection:
+            ready = connection.execute(READINESS_QUERY).scalar_one()
+    except OperationalError:
+        ready = False
+
+    if not ready:
+        response.status_code = 503
+        return HealthCheck(status="unavailable")
+
+    return HealthCheck(status="ok")
