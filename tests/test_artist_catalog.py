@@ -1,3 +1,4 @@
+import csv
 import io
 import os
 from pathlib import Path
@@ -66,6 +67,33 @@ def test_manifest_rejects_normalized_duplicate_names_and_invalid_ids(tmp_path):
     path.write_text("name,query,type,country,mbid\nEcho,,,,invented\n", encoding="utf-8")
     with pytest.raises(ImportSourceError, match="MBID"):
         read_candidates(path)
+
+
+def test_reviewed_manifest_pins_all_artist_identities_with_release_evidence():
+    root = Path(__file__).resolve().parents[1]
+    candidates = read_candidates(root / "catalog/artist_candidates.csv")
+    with (root / "docs/ARTIST_IDENTITY_AUDIT.csv").open(encoding="utf-8", newline="") as file:
+        audit = {row["requested_name"]: row for row in csv.DictReader(file)}
+    assert len(candidates) == len(audit) == 259
+    assert len({candidate.mbid for candidate in candidates}) == 259
+    resolved = []
+    for candidate in candidates:
+        evidence = audit[candidate.name]
+        assert candidate.mbid == evidence["confirmed_mbid"]
+        assert evidence["anchor_title"]
+        for field, entity in (("anchor_release_group", "release-group"), ("official_release", "release")):
+            prefix = f"https://musicbrainz.org/{entity}/"
+            assert evidence[field].startswith(prefix)
+            assert str(UUID(evidence[field].removeprefix(prefix))) == evidence[field].removeprefix(prefix)
+        if evidence["previous_mbid"]:
+            assert evidence["previous_mbid"] == candidate.mbid
+        else:
+            assert evidence["alternatives_reviewed"]
+            resolved.append(candidate.name)
+    assert len(resolved) == 17
+    by_name = {candidate.name: candidate.mbid for candidate in candidates}
+    assert by_name["Aphex Twin"] == "f22942a1-6f70-4f48-866e-238cb2308fbd"
+    assert by_name["Frank Ocean"] == "e520459c-dff4-491d-a6e4-c97be35e0044"
 
 
 @pytest.mark.integration
