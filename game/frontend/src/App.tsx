@@ -65,11 +65,11 @@ export function App() {
   }
 
   return <main>
-    <header><span>CRATE</span>{user && <nav aria-label="Разделы">
+    {page !== "catalog" && <header><span>CRATE</span>{user && <nav aria-label="Разделы">
       <button aria-current={page === "home" ? "page" : undefined} onClick={() => setPage("home")}>Главная</button>
       <button aria-current={page === "profile" ? "page" : undefined} onClick={() => setPage("profile")}>Профиль</button>
-      {user.role === "admin" && <button aria-current={page === "catalog" ? "page" : undefined} onClick={() => setPage("catalog")}>Управление каталогом</button>}
-    </nav>}</header>
+      {user.role === "admin" && <button onClick={() => setPage("catalog")}>Управление каталогом</button>}
+    </nav>}</header>}
     {status && <p role="status">{status}</p>}
     {!user && dev && <button disabled={busy} onClick={localLogin}>Войти локально</button>}
     {user && page === "home" && <section><h1>Привет, {user.first_name}</h1><p>Добро пожаловать в CRATE</p><button onClick={() => setPage("profile")}>Открыть профиль</button></section>}

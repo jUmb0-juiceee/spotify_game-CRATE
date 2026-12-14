@@ -7,11 +7,16 @@ export async function catalogApi<T>(path: string, body?: unknown): Promise<T> {
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    if (response.status === 401) throw new Error("Сессия истекла. Откройте CRATE снова.");
-    if (response.status === 403) throw new Error("Нужен доступ администратора.");
-    throw new Error(typeof data?.detail === "string" ? data.detail : `Запрос не выполнен (${response.status}).`);
+    const message = response.status === 401 ? "Сессия истекла. Откройте CRATE снова."
+      : response.status === 403 ? "Нужен доступ администратора."
+        : typeof data?.detail === "string" ? data.detail : `Запрос не выполнен (${response.status}).`;
+    throw new CatalogError(response.status, message);
   }
   return response.json();
+}
+
+export class CatalogError extends Error {
+  constructor(public readonly status: number, message: string) { super(message); }
 }
 
 export type Page<T> = { items: T[]; next: number | null };
@@ -23,17 +28,23 @@ export type Artist = {
   id: number; name: string; country_code: string | null; mbid: string; aliases: string[];
   import_status: string; review_status: string; total: number; available: number; approved: number;
   disputed: number; decided: number; version: Version; reviewed_at: string | null;
+  placement_total: number; placement_done: number; placement_disputed: number;
 };
-export type Group = { mbid: string; title: string; credit: string | null; category: string; editions: number };
+export type Group = {
+  mbid: string; title: string; credit: string | null; category: string; editions: number;
+  dates: DateParts[]; primary_mbid: string; placement_total: number; placement_done: number;
+};
 export type Edition = {
   mbid: string; group_mbid: string; title: string; credit: string | null; dates: DateParts[];
   status: string | null; published: boolean; complete: boolean; category: string; group_title: string;
   edition_count: number; review_status: string | null; version: Version;
 };
 export type Track = {
-  mbid: string; candidate_mbid: string | null; recording_mbid: string | null; disc: number; number: string; title: string; credit: string | null;
+  mbid: string; candidate_mbid: string | null; recording_mbid: string | null; disc: number; position: number;
+  number: string; title: string; credit: string | null;
   duration_ms: number | null; automatic: string | null; reasons: string[]; placement: string | null;
   admission: string | null; in_artist: boolean; published: boolean; version: Version;
+  approval_blocker: string | null;
 };
 export type Recording = {
   mbid: string; title: string; credit: string | null; duration_ms: number | null; isrcs: string[];
@@ -49,4 +60,7 @@ export type Change = {
   id: number; scope: string; actor: number; target: string; context: string; at: string; comment: string;
   previous: Record<string, unknown> | null; value: Record<string, unknown> | null; artist?: string;
 };
-export type Checkpoint = { artist_id: number; group?: string; edition?: string };
+export type ReviewFilter = "all" | "pending" | "disputed";
+export type Checkpoint = { artist_id: number; group?: string; edition?: string; offset?: number; filter?: ReviewFilter };
+export type PositionProgress = { total: number; done: number; disputed: number; pending: number };
+export type Tracklist = Page<Track> & { edition: Edition; progress: PositionProgress };

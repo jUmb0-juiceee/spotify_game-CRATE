@@ -32,12 +32,15 @@ it("confirms the count before sending a versioned bulk decision", async () => {
   vi.stubGlobal("fetch", fetcher);
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   render(<CatalogAdmin close={() => {}} />);
-  fireEvent.click(screen.getByRole("button", { name: "Спорные записи" }));
+  fireEvent.click(screen.getByRole("button", { name: "Требуют проверки" }));
+  expect(await screen.findByText("Test recording")).toBeTruthy();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Выбрать" }));
   fireEvent.click(await screen.findByRole("checkbox", { name: "Выбрать Test recording" }));
   fireEvent.click(screen.getByRole("button", { name: "Утвердить" }));
   const dialog = screen.getByRole("dialog");
   expect(dialog.textContent).toContain("1 записей");
-  expect(fetcher.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  expect(fetcher.mock.calls.some(([path, init]) => path.endsWith("/recordings/decisions") && init?.method === "POST")).toBe(false);
   fireEvent.change(within(dialog).getByLabelText("Комментарий"), { target: { value: "Проверено" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Подтвердить" }));
   await screen.findByText("Сохранено.");

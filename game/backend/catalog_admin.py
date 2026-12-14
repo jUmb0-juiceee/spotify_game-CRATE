@@ -172,28 +172,97 @@ def artists(request: Request, offset: Page = 0, q: Annotated[str, Query(max_leng
     order = "available DESC, " if sort == "recordings" else ""
     with request.app.state.database.connect() as db:
         result = rows(db, ARTIST_STATS + f"""
-            SELECT * FROM artists WHERE (strpos(lower(name),lower(:q))>0 OR :q='' OR EXISTS
+            SELECT artists.* FROM artists WHERE (strpos(lower(name),lower(:q))>0 OR :q='' OR EXISTS
                 (SELECT 1 FROM unnest(aliases) alias WHERE strpos(lower(alias),lower(:q))>0))
                 AND (:country='' OR country_code=:country)
                 AND (:imported='' OR import_status=:imported) AND (:status='' OR review_status=:status)
             ORDER BY {order}lower(name),id LIMIT 31 OFFSET :offset
         """, q=q, country=country, imported=imported, status=status, offset=offset)
-        return page(result, offset)
+        result = page(result, offset)
+        progress = artist_placements(db, [artist["id"] for artist in result["items"]])
+        result["items"] = [artist | progress.get(artist["id"], EMPTY_PLACEMENTS) for artist in result["items"]]
+        return result
 
 
 @router.get("/artists/{artist_id}")
 def artist(request: Request, artist_id: int):
     with request.app.state.database.connect() as db:
-        return one(db, ARTIST_STATS + " SELECT * FROM artists WHERE id=:artist", artist=artist_id)
+        summary = one(db, ARTIST_STATS + " SELECT * FROM artists WHERE id=:artist", artist=artist_id)
+        return summary | artist_placements(db, [artist_id]).get(artist_id, EMPTY_PLACEMENTS)
+
+
+EMPTY_PLACEMENTS = {"placement_total": 0, "placement_done": 0, "placement_disputed": 0}
+
+
+def artist_placements(db, artist_ids):
+    if not artist_ids:
+        return {}
+    summary = rows(db, """
+        SELECT artist_id,count(*) AS placement_total,
+            count(*) FILTER (WHERE decision IN ('approved','rejected')) AS placement_done,
+            count(*) FILTER (WHERE decision='disputed') AS placement_disputed
+        FROM (
+            SELECT ag.artist_id,d.value->>'decision' AS decision
+            FROM review.artist_groups ag JOIN review.editions e ON e.group_mbid=ag.group_mbid
+            JOIN review.positions p ON p.edition_mbid=e.mbid
+            LEFT JOIN review.latest d ON d.scope='placement' AND d.target=p.mbid::text AND d.context=ag.artist_id::text
+            WHERE ag.artist_id=ANY(:artists) AND (e.published OR d.id IS NOT NULL)
+        ) placements GROUP BY artist_id
+    """, artists=artist_ids)
+    return {row.pop("artist_id"): row for row in summary}
+
+
+@router.get("/placement-progress")
+def placement_progress(request: Request):
+    with request.app.state.database.connect() as db:
+        return one(db, """
+            SELECT count(*) FILTER (WHERE d.value->>'decision' IN ('approved','rejected')) AS positions_done,
+              count(*) FILTER (WHERE d.value->>'decision'='disputed') AS positions_disputed,
+              (SELECT count(*) FROM review.latest WHERE scope='edition_progress' AND value->>'decision'='verified'
+                AND NOT EXISTS (
+                    SELECT 1 FROM review.positions p LEFT JOIN review.latest marker ON marker.scope='placement'
+                      AND marker.target=p.mbid::text AND marker.context=review.latest.context
+                    WHERE p.edition_mbid::text=review.latest.target
+                      AND coalesce(marker.value->>'decision','') NOT IN ('approved','rejected')
+                )) AS editions_verified
+            FROM review.latest d WHERE d.scope='placement'
+        """)
+
+
+EDITION_ORDER = """
+    e.published DESC, coalesce(lower(e.status)='official',false) DESC,
+    (SELECT min((date->>'year')::int * 10000 + coalesce((date->>'month')::int,0) * 100
+                    + coalesce((date->>'day')::int,0))
+     FROM jsonb_array_elements(e.dates) AS date WHERE (date->>'year') IS NOT NULL) ASC NULLS LAST,
+    e.mbid
+"""
+
+POSITION_SUMMARY = """
+    SELECT count(*) AS total,
+        count(*) FILTER (WHERE d.value->>'decision' IN ('approved','rejected')) AS done,
+        count(*) FILTER (WHERE d.value->>'decision'='disputed') AS disputed,
+        count(*) FILTER (WHERE d.value IS NULL) AS pending
+    FROM review.positions p LEFT JOIN review.latest d ON d.scope='placement'
+      AND d.target=p.mbid::text AND d.context=CAST(:artist AS text)
+    WHERE p.edition_mbid=:mbid
+"""
 
 
 @router.get("/artists/{artist_id}/groups")
 def groups(request: Request, artist_id: int, offset: Page = 0,
            category: Literal["album", "ep", "single", "collaboration", "other"] = "album"):
     with request.app.state.database.connect() as db:
-        result = rows(db, """
-            SELECT g.*, (SELECT count(*) FROM review.editions e WHERE e.group_mbid=g.mbid) AS editions
+        result = rows(db, f"""
+            SELECT g.*,
+                (SELECT count(*) FROM review.editions e WHERE e.group_mbid=g.mbid) AS editions,
+                principal.dates, principal.mbid AS primary_mbid,
+                (SELECT count(*) FROM review.positions p WHERE p.edition_mbid=principal.mbid) AS placement_total,
+                (SELECT count(*) FROM review.positions p JOIN review.latest d ON d.scope='placement'
+                    AND d.target=p.mbid::text AND d.context=a.artist_id::text AND d.value->>'decision' IN ('approved','rejected')
+                    WHERE p.edition_mbid=principal.mbid) AS placement_done
             FROM review.artist_groups a JOIN review.groups g ON g.mbid=a.group_mbid
+            JOIN LATERAL (SELECT e.mbid,e.dates FROM review.editions e WHERE e.group_mbid=g.mbid
+                          ORDER BY {EDITION_ORDER} LIMIT 1) principal ON true
             WHERE a.artist_id=:artist AND
               CASE WHEN a.collaboration THEN 'collaboration'
                    WHEN g.category IN ('album','ep','single') THEN g.category ELSE 'other' END=:category
@@ -206,17 +275,33 @@ def groups(request: Request, artist_id: int, offset: Page = 0,
 def editions(request: Request, mbid: UUID, offset: Page = 0):
     with request.app.state.database.connect() as db:
         group = one(db, "SELECT * FROM review.groups WHERE mbid=:mbid", mbid=mbid)
-        result = rows(db, """
-            SELECT * FROM review.editions WHERE group_mbid=:mbid
-            ORDER BY published DESC, lower(title),mbid LIMIT 31 OFFSET :offset
+        result = rows(db, f"""
+            SELECT e.* FROM review.editions e WHERE e.group_mbid=:mbid
+            ORDER BY {EDITION_ORDER} LIMIT 31 OFFSET :offset
         """, mbid=mbid, offset=offset)
         return {"group": group, **page(result, offset)}
 
 
-@router.get("/editions/{mbid}")
-def edition(request: Request, mbid: UUID, artist_id: int, offset: Page = 0, pending: bool = False):
+@router.get("/groups/{mbid}/tracklist")
+def primary_tracklist(request: Request, mbid: UUID, artist_id: int, offset: Page = 0,
+                      status: Literal["all","pending","disputed"] = "all"):
     with request.app.state.database.connect() as db:
-        header = one(db, """
+        primary = one(db, f"""
+            SELECT e.mbid FROM review.editions e JOIN review.artist_groups a ON a.group_mbid=e.group_mbid
+            WHERE e.group_mbid=:mbid AND a.artist_id=:artist ORDER BY {EDITION_ORDER} LIMIT 1
+        """, mbid=mbid, artist=artist_id)
+        return tracklist(db, primary["mbid"], artist_id, offset, status)
+
+
+@router.get("/editions/{mbid}")
+def edition(request: Request, mbid: UUID, artist_id: int, offset: Page = 0, pending: bool = False,
+            status: Literal["all","pending","disputed"] = "all"):
+    with request.app.state.database.connect() as db:
+        return tracklist(db, mbid, artist_id, offset, "pending" if pending else status)
+
+
+def tracklist(db, mbid, artist_id, offset, status):
+    header = one(db, """
             SELECT e.*,g.category,g.title AS group_title,
               (SELECT count(*) FROM review.editions related WHERE related.group_mbid=g.mbid) AS edition_count,
               progress.id AS version,
@@ -230,20 +315,28 @@ def edition(request: Request, mbid: UUID, artist_id: int, offset: Page = 0, pend
             LEFT JOIN review.latest progress ON progress.scope='edition_progress' AND progress.target=e.mbid::text
               AND progress.context=ag.artist_id::text
             WHERE e.mbid=:mbid
-        """, mbid=mbid, artist=artist_id)
-        result = rows(db, """
+    """, mbid=mbid, artist=artist_id)
+    result = rows(db, """
             SELECT p.*, c.automatic,coalesce(c.evidence->'reasons','[]') AS reasons,
               published.value->>'decision' AS admission, placement.value->>'decision' AS placement,
-              placement.id AS version, a.mbid IS NOT NULL AS in_artist
+              placement.id AS version, a.mbid IS NOT NULL AS in_artist,
+              CASE WHEN a.mbid IS NULL THEN 'Запись вне выборки исполнителя'
+                   WHEN author.value->>'decision' IN ('rejected','disputed') THEN 'Есть замечание об авторстве'
+                   WHEN existence.value->>'decision' IN ('rejected','disputed') THEN 'Есть замечание о самой записи'
+              END AS approval_blocker
             FROM review.positions p LEFT JOIN review.candidates c ON c.mbid=p.candidate_mbid
             LEFT JOIN review.candidate_artists a ON a.artist_id=:artist AND a.mbid=c.mbid
             LEFT JOIN review.latest published ON published.scope='admission' AND published.target=c.mbid::text
             LEFT JOIN review.latest placement ON placement.scope='placement' AND
               placement.target=p.mbid::text AND placement.context=CAST(:artist AS text)
-            WHERE p.edition_mbid=:mbid AND (NOT :pending OR placement.value IS NULL)
+            LEFT JOIN review.latest author ON author.scope='artist' AND author.target=c.mbid::text
+              AND author.context=CAST(:artist AS text)
+            LEFT JOIN review.latest existence ON existence.scope='existence' AND existence.target=c.mbid::text
+            WHERE p.edition_mbid=:mbid AND CASE :status WHEN 'pending' THEN placement.value IS NULL
+                WHEN 'disputed' THEN placement.value->>'decision'='disputed' ELSE true END
             ORDER BY p.disc,p.position,p.mbid LIMIT 31 OFFSET :offset
-        """, mbid=mbid, artist=artist_id, pending=pending, offset=offset)
-        return {"edition": header, **page(result, offset)}
+    """, mbid=mbid, artist=artist_id, status=status, offset=offset)
+    return {"edition": header, "progress": one(db, POSITION_SUMMARY, mbid=mbid, artist=artist_id), **page(result, offset)}
 
 
 @router.get("/recordings")
@@ -399,6 +492,8 @@ class Checkpoint(Input):
     artist_id: ArtistId
     group: UUID | None = None
     edition: UUID | None = None
+    offset: int = Field(default=0, ge=0, le=50000)
+    filter: Literal["all","pending","disputed"] = "all"
 
 
 def decision_value(decision):
@@ -407,12 +502,16 @@ def decision_value(decision):
 
 def append(db, actor, scope, target, context, value, comment, version, *, comment_only=False):
     params = dict(scope=scope, target=str(target), context=str(context))
-    previous = rows(db, "SELECT id,value FROM review.latest WHERE scope=:scope AND target=:target AND context=:context", **params)
+    previous = rows(db, "SELECT id,value,previous FROM review.latest WHERE scope=:scope AND target=:target AND context=:context", **params)
     if (previous[0]["id"] if previous else None) != version:
         raise HTTPException(409, "Решение изменилось. Обновите страницу.")
     previous_value = previous[0]["value"] if previous else None
     if comment_only:
         value = previous_value
+    elif value == {"decision": "restore_previous"}:
+        if not previous or previous_value is None:
+            raise HTTPException(409, "Нет активного решения для отмены")
+        value = previous[0]["previous"]
     elif value is None and previous_value is None:
         raise HTTPException(409, "Нет активного решения для отмены")
     sql = text("""
@@ -447,7 +546,11 @@ def decide_recording(request: Request, mbid: UUID, data: RecordingDecision, acto
 
 BULK_POSITIONS = """
     SELECT p.mbid,p.published,a.mbid IS NOT NULL AS in_artist,
-      d.id AS version,d.value->>'decision' AS decision
+      d.id AS version,d.value->>'decision' AS decision,
+      CASE WHEN a.mbid IS NULL THEN 'Запись вне выборки исполнителя'
+           WHEN authorship.value->>'decision' IN ('rejected','disputed') THEN 'Есть замечание об авторстве'
+           WHEN existence.value->>'decision' IN ('rejected','disputed') THEN 'Есть замечание о самой записи'
+      END AS approval_blocker
     FROM review.positions p JOIN review.editions e ON e.mbid=p.edition_mbid
     JOIN review.artist_groups g ON g.group_mbid=e.group_mbid AND g.artist_id=:artist
     LEFT JOIN review.candidate_artists a ON a.artist_id=g.artist_id AND a.mbid=p.candidate_mbid
@@ -456,6 +559,7 @@ BULK_POSITIONS = """
     LEFT JOIN music.recording_artists link ON link.artist_id=g.artist_id AND link.recording_id=x.recording_id
     LEFT JOIN review.latest authorship ON authorship.scope='artist' AND authorship.target=p.candidate_mbid::text
       AND authorship.context=g.artist_id::text
+    LEFT JOIN review.latest existence ON existence.scope='existence' AND existence.target=p.candidate_mbid::text
     LEFT JOIN review.latest d ON d.scope='placement' AND d.target=p.mbid::text AND d.context=g.artist_id::text
     WHERE e.mbid=:edition
 """
@@ -467,6 +571,7 @@ def bulk_preview(request: Request, mbid: UUID, artist_id: int):
         result = rows(db, BULK_POSITIONS + """
             AND p.published AND link.artist_id IS NOT NULL AND d.value IS NULL
             AND coalesce(authorship.value->>'decision','') NOT IN ('rejected','disputed')
+            AND coalesce(existence.value->>'decision','') NOT IN ('rejected','disputed')
             ORDER BY p.mbid LIMIT 301
         """, artist=artist_id, edition=mbid)
         if len(result) > 300:
@@ -474,9 +579,72 @@ def bulk_preview(request: Request, mbid: UUID, artist_id: int):
         return {"items": [{"mbid": row["mbid"], "version": row["version"]} for row in result]}
 
 
+def ready_admissions(db, edition, artist):
+    """Only propose first-time global decisions for clean, published positions."""
+    one(db, """
+        SELECT e.mbid FROM review.editions e JOIN review.artist_groups g ON g.group_mbid=e.group_mbid
+        WHERE e.mbid=:edition AND g.artist_id=:artist
+    """, edition=edition, artist=artist)
+    return rows(db, """
+        SELECT DISTINCT c.mbid,admission.id AS version
+        FROM review.positions p JOIN review.candidates c ON c.mbid=p.candidate_mbid
+        JOIN music.external_identifiers x ON x.entity_type='recording' AND x.identifier_type='mbid'
+            AND x.value=c.mbid::text AND x.state='active'
+        JOIN music.recordings r ON r.id=x.recording_id AND r.catalog_status='eligible'
+        JOIN music.recording_artists credit ON credit.recording_id=r.id AND credit.artist_id=:artist
+        JOIN review.latest placement ON placement.scope='placement' AND placement.target=p.mbid::text
+            AND placement.context=CAST(:artist AS text) AND placement.value->>'decision'='approved'
+        LEFT JOIN review.latest admission ON admission.scope='admission' AND admission.target=c.mbid::text
+        LEFT JOIN review.latest existence ON existence.scope='existence' AND existence.target=c.mbid::text
+        LEFT JOIN review.latest authorship ON authorship.scope='artist' AND authorship.target=c.mbid::text
+            AND authorship.context=CAST(:artist AS text)
+        LEFT JOIN review.latest flag ON flag.scope='duplicate_flag' AND flag.target=c.mbid::text
+        WHERE p.edition_mbid=:edition AND p.published AND c.automatic='accepted' AND admission.id IS NULL
+          AND coalesce(existence.value->>'decision','') NOT IN ('rejected','disputed')
+          AND coalesce(authorship.value->>'decision','') NOT IN ('rejected','disputed')
+          AND flag.value IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM review.duplicate_pairs pair LEFT JOIN review.latest verdict
+                ON verdict.scope='duplicate' AND verdict.target=pair.id::text
+              WHERE (pair.left_mbid=c.mbid OR pair.right_mbid=c.mbid)
+                AND (coalesce(verdict.value->>'decision','disputed')='disputed' OR verdict.value->>'member'=c.mbid::text)
+          )
+        ORDER BY c.mbid LIMIT 301
+    """, edition=edition, artist=artist)
+
+
+@router.get("/editions/{mbid}/admission-preview")
+def admission_preview(request: Request, mbid: UUID, artist_id: int):
+    with request.app.state.database.connect() as db:
+        items = ready_admissions(db, mbid, artist_id)
+        if len(items) > 300:
+            raise HTTPException(422, "Для глобального допуска выберите до 300 записей в очереди")
+        return {"items": items}
+
+
 def confirmed(data):
     if data.confirmed_count != len(data.items) or len({item.mbid for item in data.items}) != len(data.items):
         raise HTTPException(422, "Количество выбранных объектов изменилось")
+
+
+class EditionAdmission(Input):
+    artist_id: ArtistId
+    items: list[BulkItem] = Field(min_length=1, max_length=300)
+    confirmed_count: int = Field(ge=1, le=300)
+    comment: Note = ""
+
+
+@router.post("/editions/{mbid}/admissions", dependencies=mutation)
+def confirm_admission(request: Request, mbid: UUID, data: EditionAdmission, actor=Depends(admin_user)):
+    confirmed(data)
+    with request.app.state.database.begin() as db:
+        db.execute(LOCK)
+        eligible = {entry["mbid"]: entry["version"] for entry in ready_admissions(db, mbid, data.artist_id)}
+        if {item.mbid: item.version for item in data.items} != eligible:
+            raise HTTPException(409, "Набор подходящих записей изменился. Откройте подтверждение заново.")
+        for item in data.items:
+            append(db, actor, "admission", item.mbid, "", decision_value("approved"), data.comment, item.version)
+        return {"changed": len(data.items)}
 
 
 @router.post("/editions/decisions", dependencies=mutation)
@@ -489,8 +657,31 @@ def decide_edition(request: Request, data: BulkDecision, actor=Depends(admin_use
             row = valid.get(item.mbid)
             if not row or (data.decision == "approved" and not row["in_artist"]):
                 raise HTTPException(422, "Позиция не принадлежит выбранному контексту проверки")
+            if data.decision == "approved" and row["approval_blocker"]:
+                raise HTTPException(409, row["approval_blocker"])
             append(db, actor, "placement", item.mbid, data.artist_id, decision_value(data.decision), data.comment, item.version)
         return {"changed": len(data.items)}
+
+
+class PositionDecision(Mutation):
+    artist_id: ArtistId
+    decision: Literal["approved","rejected","disputed","undo","restore"]
+
+
+@router.post("/editions/{mbid}/positions/{track}/decision", dependencies=mutation)
+def decide_position(request: Request, mbid: UUID, track: UUID, data: PositionDecision, actor=Depends(admin_user)):
+    with request.app.state.database.begin() as db:
+        db.execute(LOCK)
+        row = one(db, BULK_POSITIONS + " AND p.mbid=:track", artist=data.artist_id, edition=mbid, track=track)
+        if data.decision == "approved" and row["approval_blocker"]:
+            raise HTTPException(409, row["approval_blocker"])
+        value = {"decision": "restore_previous"} if data.decision == "restore" else decision_value(data.decision)
+        change = append(db, actor, "placement", track, data.artist_id, value, data.comment, data.version)
+        current = one(db, """
+            SELECT value->>'decision' AS placement FROM review.events WHERE id=:id
+        """, id=change["id"])
+        return {"version": change["id"], **current,
+                "progress": one(db, POSITION_SUMMARY, mbid=mbid, artist=data.artist_id)}
 
 
 @router.post("/recordings/decisions", dependencies=mutation)
@@ -580,7 +771,7 @@ def save_checkpoint(request: Request, data: Checkpoint, actor=Depends(admin_user
             one(db, "SELECT mbid FROM review.editions WHERE group_mbid=:group AND mbid=:edition",
                 group=data.group, edition=data.edition)
         previous = rows(db, "SELECT id,value FROM review.latest WHERE scope='checkpoint' AND target=:actor", actor=actor["id"])
-        value = data.model_dump(mode="json")
+        value = data.model_dump(mode="json", exclude_defaults=True)
         if previous and previous[0]["value"] == value:
             return {"saved": True}
         return append(db, actor, "checkpoint", actor["id"], "", value, "", previous[0]["id"] if previous else None)
