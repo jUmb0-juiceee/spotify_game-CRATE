@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { setupTelegram, telegram } from "./telegram";
+import { CatalogAdmin } from "./CatalogAdmin";
 
 type User = { id: string; telegram_user_id: string; first_name: string; username: string | null; role: "user" | "admin" };
 
@@ -15,7 +16,7 @@ async function api(path: string, method = "GET", body?: unknown) {
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [page, setPage] = useState<"home" | "profile">("home");
+  const [page, setPage] = useState<"home" | "profile" | "catalog">("home");
   const [dev, setDev] = useState(false);
   const [status, setStatus] = useState("Выполняем вход…");
   const [busy, setBusy] = useState(false);
@@ -43,7 +44,7 @@ export function App() {
 
   useEffect(() => {
     const back = telegram()?.BackButton;
-    if (!back || page === "home") return;
+    if (!back || page !== "profile") return;
     const home = () => setPage("home");
     back.show(); back.onClick(home);
     return () => { back.offClick(home); back.hide(); };
@@ -67,6 +68,7 @@ export function App() {
     <header><span>CRATE</span>{user && <nav aria-label="Разделы">
       <button aria-current={page === "home" ? "page" : undefined} onClick={() => setPage("home")}>Главная</button>
       <button aria-current={page === "profile" ? "page" : undefined} onClick={() => setPage("profile")}>Профиль</button>
+      {user.role === "admin" && <button aria-current={page === "catalog" ? "page" : undefined} onClick={() => setPage("catalog")}>Управление каталогом</button>}
     </nav>}</header>
     {status && <p role="status">{status}</p>}
     {!user && dev && <button disabled={busy} onClick={localLogin}>Войти локально</button>}
@@ -76,5 +78,6 @@ export function App() {
       {user.username && <><dt>Telegram</dt><dd>@{user.username}</dd></>}
       <dt>Роль</dt><dd>{user.role === "admin" ? "Администратор" : "Игрок"}</dd>
     </dl><button disabled={busy} onClick={logout}>Выйти</button></section>}
+    {user?.role === "admin" && page === "catalog" && <CatalogAdmin close={() => setPage("home")} />}
   </main>;
 }
