@@ -52,12 +52,12 @@ def test_dev_auth_requires_separate_database_and_production_configuration():
 def test_accounts_sessions_roles_and_logout(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
     monkeypatch.setenv("DEV_AUTH_ENABLED", "false")
-    monkeypatch.setenv("APP_ORIGIN", "http://127.0.0.1:5173")
+    monkeypatch.setenv("APP_ORIGIN", "https://crate.example.test")
     monkeypatch.setenv("APP_ENVIRONMENT", "development")
     engine = create_engine(DatabaseSettings().database_url(user="crate_migrator"))
-    origin = {"Origin": "http://127.0.0.1:5173"}
+    origin = {"Origin": "https://crate.example.test"}
     try:
-        with TestClient(app) as client:
+        with TestClient(app, base_url=origin["Origin"]) as client:
             assert client.get("/api/me").status_code == 401
             assert client.post("/api/auth/telegram", json={"init_data": signed()}).status_code == 403
             assert client.post("/api/auth/dev", headers=origin).status_code == 404
@@ -66,7 +66,8 @@ def test_accounts_sessions_roles_and_logout(monkeypatch):
             identity = response.json()
             assert identity["role"] == "user"
             assert identity["telegram_user_id"] == "9007199254740990"
-            assert "HttpOnly" in response.headers["set-cookie"]
+            cookie = response.headers["set-cookie"].lower()
+            assert all(flag in cookie for flag in ("httponly", "secure", "samesite=strict", "path=/api"))
             assert client.get("/api/me").json() == identity
             assert client.get("/api/admin/access").status_code == 403
             with app.state.database.begin() as connection:

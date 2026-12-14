@@ -4,6 +4,8 @@
 
 ## Локальный запуск на Windows
 
+После установки зависимостей и настройки ngrok запустите Telegram-стенд командой `./scripts/start.ps1`. Для остановки используйте `./scripts/stop.ps1`, для проверки — `./scripts/status.ps1`. Режимы `-Tunnel local` и `-Tunnel cloudflare` доступны при запуске. [Настройка запуска](docs/AUTH.md#единый-запуск-на-windows)
+
 Понадобятся Python 3.14, `uv`, Node.js 24 LTS с npm и запущенный Docker Desktop с Compose. Команды рассчитаны на PowerShell из корня проекта.
 
 ### Настройка
