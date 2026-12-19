@@ -10,6 +10,7 @@ from sqlalchemy.exc import OperationalError
 from .config import AppSettings
 from .auth import router
 from .catalog_admin import router as catalog_admin_router
+from .catalog import router as catalog_router
 
 
 READINESS_QUERY = text(
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="CRATE API", lifespan=lifespan)
 app.include_router(router)
 app.include_router(catalog_admin_router)
+app.include_router(catalog_router)
 
 
 @app.middleware("http")

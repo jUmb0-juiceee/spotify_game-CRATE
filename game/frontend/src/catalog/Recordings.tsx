@@ -84,9 +84,26 @@ export function RecordingDetail({ mbid, artist, open, action, revision }: Option
           <p>{label(r.automatic)}{r.reasons.length ? ` · ${r.reasons.map(label).join(" · ")}` : ""}</p>
         </details>
         <h2>Допуск записи</h2><p>{label(r.admission)}</p>
-        {r.admission === "approved" && <p>{r.published_admission
-          ? "Утверждена, основание для будущего игрового допуска подтверждено."
-          : "Ручное утверждение сохранено. Для будущего допуска требуется проверить публикацию, связи или дубликаты."}</p>}
+        {Boolean(r.playable?.length) && <ul>{r.playable?.map(entry => <li key={entry.artist_id}>
+          В каталоге · {entry.artist} · {entry.release_title} · {entry.manual ? "вручную" : "автоматически"}
+        </li>)}</ul>}
+        {r.admission === "approved" && !r.playable?.length &&
+          <p>Ручное утверждение сохранено. Для показа проверьте официальное издание, авторство и дубликаты.</p>}
+        {Boolean(r.moderation?.length) && <details className="cr-details">
+          <summary>Автоматическая модерация</summary>
+          {r.moderation?.map(entry => <div key={entry.artist}>
+            <p><strong>{entry.artist}</strong> · {entry.allow_automatic ? "Рекомендован допуск"
+              : entry.evidence.metadata_decision === "exclude" ? "Рекомендовано исключение" : "Требуется проверка"}</p>
+            <p>{entry.discogs.length ? "Позиции подтверждены Discogs"
+              : entry.evidence.discogs_status === "MATCHED" ? "Есть совпадение записи в Discogs, позиция требует проверки"
+              : "Нет подтверждённого совпадения Discogs"}</p>
+            {entry.evidence.authorship_conflict && <p>Расхождение в авторстве</p>}
+            {entry.evidence.risks.length > 0 && <p>{entry.evidence.risks.map(label).join(" · ")}</p>}
+            {entry.discogs.length > 0 && <ul>{entry.discogs.map(id => <li key={id}>
+              <a href={`https://www.discogs.com/release/${id}`} target="_blank" rel="noreferrer">Издание Discogs {id}</a>
+            </li>)}</ul>}
+          </div>)}
+        </details>}
         <Decisions current={r.admission} version={r.version} onChoose={choose("admission", r.version, "Изменить решение о допуске записи")} />
         <button onClick={() => action(`/recordings/${mbid}/decision`, { scope: "admission", decision: "comment", version: r.version },
           "Добавить комментарий к записи")}>Добавить комментарий</button>

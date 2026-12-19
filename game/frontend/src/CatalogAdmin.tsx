@@ -92,6 +92,7 @@ export function CatalogAdmin({ close }: { close: () => void }) {
     <div className="cr-bar">
       {!telegram()?.initData && <button className="cr-icon" aria-label="Назад" onClick={back}>‹</button>}
       <span>{active.screen.kind === "overview" ? "CRATE" : "Каталог CRATE"}</span>
+      <button className="cr-text" onClick={close}>В пользовательский каталог</button>
       {message && <span role="status">{message}</span>}
     </div>
     {stack.map(entry => <Activity key={entry.id} mode={entry.id === active.id ? "visible" : "hidden"}>

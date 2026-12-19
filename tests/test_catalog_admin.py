@@ -1,4 +1,6 @@
+import json
 import os
+from uuid import UUID
 from uuid import uuid4
 
 import pytest
@@ -9,6 +11,7 @@ from sqlalchemy.exc import ProgrammingError
 from game.backend.config import DatabaseSettings
 from game.backend.main import app
 from test_auth import TOKEN, signed
+from verification.apply import apply_report
 
 ORIGIN = "https://crate.example.test"
 ADMIN = "/api/admin/catalog"
@@ -21,7 +24,8 @@ def data():
     if os.environ.get("CRATE_TEST_IMPORT_DATABASE") != "1" or not settings.postgres_db.startswith("crate_import_test_"):
         pytest.skip("Disposable catalog integration database required")
     engine = create_engine(settings.database_url(user="crate_migrator"))
-    keys = {key: uuid4() for key in ("recording", "peer", "clean", "group", "edition", "alt", "first", "second", "repeat", "outside", "clean_track")}
+    keys = {key: uuid4() for key in ("recording", "peer", "clean", "group", "edition", "alt", "first", "second",
+                                      "repeat", "outside", "clean_track", "other_mbid")}
     with engine.begin() as db:
         source = db.scalar(text("""
             INSERT INTO music.source_snapshots(source_name,license,archive_format,schema_version,sha256)
@@ -39,6 +43,10 @@ def data():
             VALUES (:artist,:source,'imported','pending_review',:run),(:other,:source,'imported','pending_review',:run)
         """), params)
         db.execute(text("INSERT INTO music.artist_aliases VALUES (:artist,'Unique Alias',:source)"), params)
+        db.execute(text("""
+            INSERT INTO music.external_identifiers(source_snapshot_id,identifier_type,value,artist_id)
+            VALUES (:source,'mbid',CAST(:other_mbid AS text),:other)
+        """), params)
         db.execute(text("""
             INSERT INTO review.candidates VALUES
               (:recording,:run,1,'Control Song','Control Artist',130000,'accepted','{"reasons":[]}','{GBABC1100001}'),
@@ -105,6 +113,7 @@ def data():
                 "DELETE FROM review.candidate_artists WHERE mbid IN (:recording,:peer,:clean)",
                 "DELETE FROM review.candidates WHERE run_id=:run",
                 "DELETE FROM music.external_identifiers WHERE recording_id IN (:published,:guest)",
+                "DELETE FROM music.external_identifiers WHERE artist_id=:other",
                 "DELETE FROM music.recording_artists WHERE recording_id IN (:published,:guest)",
                 "DELETE FROM music.recordings WHERE id IN (:published,:guest)",
                 "DELETE FROM music.artist_credits WHERE id=:credit",
@@ -264,3 +273,55 @@ def test_admission_from_edition_requires_explicit_confirmation(api):
     assert client.post(path, headers=headers, json=payload).json()["changed"] == 1
     assert client.get(ADMIN + f"/recordings/{k['clean']}").json()["recording"]["admission"] == "approved"
     assert client.post(path, headers=headers, json=payload).status_code == 409
+
+
+def test_playable_catalog_reapply_and_live_manual_decisions(api, tmp_path):
+    client, engine, k = api
+    artist = k["other"]
+    path = f"/api/catalog/releases/{k['alt']}?artist={artist}"
+    decision_path = ADMIN + f"/recordings/{k['clean']}/decision"
+    headers = {"Origin": ORIGIN}
+
+    def decide(decision, version):
+        response = client.post(decision_path, headers=headers,
+                               json={"scope": "admission", "decision": decision, "version": version})
+        assert response.status_code == 200, response.text
+        return response.json()["id"]
+
+    current = client.get(ADMIN + f"/recordings/{k['clean']}").json()["recording"]
+    version = decide("undo", current["version"]) if current["admission"] else current["version"]
+    assert client.get(path).status_code == 404
+    assert client.get(f"/api/catalog/discography?artist={artist}").status_code == 404
+
+    (tmp_path / "run.json").write_text(json.dumps({"id": "test-run", "rules": "8.1.2", "source": {"discogs": True}}))
+    (tmp_path / "summary.json").write_text(json.dumps({"artist_recordings": 2}))
+
+    def apply(corroborated):
+        record = {"artist": k["other_mbid"], "metadata_decision": "clear", "metadata_risks": [],
+                  "discogs_status": "MATCHED", "authorship": "confirmed", "authorship_conflict": False,
+                  "duplicates": {}, "versions": [], "corrections": [], "discogs_matched": True, "canonical": None}
+        position = {"track": k["clean_track"], "discogs_track_releases": [1] if corroborated else [],
+                    "eligible": True, "authorship": "confirmed", "release": {"secondary": [], "type": "album", "title": "Deluxe"}}
+        report = [dict(record, mbid=k["recording"], positions=[]),
+                  dict(record, mbid=k["clean"], positions=[position])]
+        (tmp_path / "recordings.jsonl").write_text("".join(json.dumps(row) + "\n" for row in report))
+        with engine.connect() as db:
+            return apply_report(db.connection.driver_connection, tmp_path, [UUID(k["other_mbid"])])
+
+    assert apply(True)["changed"] == 2
+    assert client.get(path).json()["tracks"] == [{"title": "Guest Track", "duration_ms": 120000}]
+    assert [item["id"] for item in client.get(f"/api/catalog/discography?artist={artist}").json()["releases"]] == [k["alt"]]
+    version = decide("rejected", version)
+    assert client.get(path).status_code == 404
+    assert apply(True)["changed"] == 0
+    assert client.get(path).status_code == 404
+    assert apply(False)["changed"] == 2
+    version = decide("approved", version)
+    assert apply(False)["changed"] == 0
+    assert client.get(path).json()["tracks"] == [{"title": "Guest Track", "duration_ms": 120000}]
+    with engine.begin() as db:
+        db.execute(text("UPDATE game.users SET role='user' WHERE telegram_user_id=431223"))
+    assert client.get(path).status_code == 200
+    assert client.get(ADMIN + f"/recordings/{k['clean']}").status_code == 403
+    assert client.post(decision_path, headers=headers,
+                       json={"scope": "admission", "decision": "rejected", "version": version}).status_code == 403

@@ -51,6 +51,11 @@ export type Recording = {
   automatic: string; reasons: string[]; admission: string | null; version: Version;
   existence: string | null; existence_version: Version; duplicate_flag: string | null; flag_version: Version;
   canonical: string | null; published_admission: boolean | null;
+  playable?: { artist_id: number; artist: string; release_id: string; release_title: string; manual: boolean }[];
+  moderation?: {
+    artist: string; allow_automatic: boolean; discogs: number[];
+    evidence: { metadata_decision: string; risks: string[]; discogs_status: string; authorship_conflict: boolean };
+  }[];
 };
 export type Pair = {
   id: number; left_mbid: string; right_mbid: string | null; right_key: string; isrcs: string[];

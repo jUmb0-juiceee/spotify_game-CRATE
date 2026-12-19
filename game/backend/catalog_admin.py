@@ -361,6 +361,19 @@ def recordings(request: Request, offset: Page = 0, artist_id: int | None = None,
 def recording(request: Request, mbid: UUID, artist_id: int = 0, offset: Page = 0):
     with request.app.state.database.connect() as db:
         record = one(db, RECORDINGS + " WHERE c.mbid=:mbid", mbid=mbid)
+        record["playable"] = rows(db, """
+            SELECT p.artist_id,p.release_id,p.release_title,p.manual,a.name AS artist
+            FROM review.playable_catalog p JOIN music.artists a ON a.id=p.artist_id
+            WHERE p.recording_mbid=:mbid ORDER BY a.name
+        """, mbid=mbid)
+        record["moderation"] = rows(db, """
+            SELECT a.name AS artist,m.allow_automatic,m.evidence,
+                (SELECT coalesce(jsonb_agg(DISTINCT proof.release),'[]')
+                 FROM jsonb_each(m.placements) position,
+                      jsonb_array_elements(position.value->'discogs') proof(release)) AS discogs
+            FROM review.automated_catalog m JOIN music.artists a ON a.id=m.artist_id
+            WHERE m.mbid=:mbid ORDER BY a.name
+        """, mbid=mbid)
         links = rows(db, """
             SELECT p.mbid AS track_mbid, e.mbid, e.title,e.dates,e.group_mbid,p.disc,p.number,
               e.published, a.artist_id AS artist_id, m.id AS version,m.value->>'decision' AS placement
@@ -580,7 +593,7 @@ def bulk_preview(request: Request, mbid: UUID, artist_id: int):
 
 
 def ready_admissions(db, edition, artist):
-    """Only propose first-time global decisions for clean, published positions."""
+    """Propose global decisions for manually checked positions on an official edition."""
     one(db, """
         SELECT e.mbid FROM review.editions e JOIN review.artist_groups g ON g.group_mbid=e.group_mbid
         WHERE e.mbid=:edition AND g.artist_id=:artist
@@ -588,10 +601,8 @@ def ready_admissions(db, edition, artist):
     return rows(db, """
         SELECT DISTINCT c.mbid,admission.id AS version
         FROM review.positions p JOIN review.candidates c ON c.mbid=p.candidate_mbid
-        JOIN music.external_identifiers x ON x.entity_type='recording' AND x.identifier_type='mbid'
-            AND x.value=c.mbid::text AND x.state='active'
-        JOIN music.recordings r ON r.id=x.recording_id AND r.catalog_status='eligible'
-        JOIN music.recording_artists credit ON credit.recording_id=r.id AND credit.artist_id=:artist
+        JOIN review.editions e ON e.mbid=p.edition_mbid AND e.status='Official'
+        JOIN review.candidate_artists credit ON credit.mbid=c.mbid AND credit.artist_id=:artist
         JOIN review.latest placement ON placement.scope='placement' AND placement.target=p.mbid::text
             AND placement.context=CAST(:artist AS text) AND placement.value->>'decision'='approved'
         LEFT JOIN review.latest admission ON admission.scope='admission' AND admission.target=c.mbid::text
@@ -599,7 +610,7 @@ def ready_admissions(db, edition, artist):
         LEFT JOIN review.latest authorship ON authorship.scope='artist' AND authorship.target=c.mbid::text
             AND authorship.context=CAST(:artist AS text)
         LEFT JOIN review.latest flag ON flag.scope='duplicate_flag' AND flag.target=c.mbid::text
-        WHERE p.edition_mbid=:edition AND p.published AND c.automatic='accepted' AND admission.id IS NULL
+        WHERE p.edition_mbid=:edition AND admission.value IS NULL
           AND coalesce(existence.value->>'decision','') NOT IN ('rejected','disputed')
           AND coalesce(authorship.value->>'decision','') NOT IN ('rejected','disputed')
           AND flag.value IS NULL

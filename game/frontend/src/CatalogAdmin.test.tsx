@@ -9,13 +9,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("keeps the catalog out of the player navigation", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+it("keeps administration out of the player navigation", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => path === "/api/catalog/artists" ? Response.json([]) : Response.json({
     id: "1", telegram_user_id: "1", first_name: "Player", role: "user",
   })));
   render(<App />);
-  await screen.findByText("Привет, Player");
-  expect(screen.queryByRole("button", { name: "Управление каталогом" })).toBeNull();
+  await screen.findByRole("heading", { name: "Каталог" });
+  expect(screen.queryByRole("button", { name: "Режим администратора" })).toBeNull();
 });
 
 it("confirms the count before sending a versioned bulk decision", async () => {

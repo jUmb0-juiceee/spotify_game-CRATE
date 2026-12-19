@@ -68,6 +68,7 @@ def verify_artist(mb, db, artist, source_artists, source_releases, facts, correc
     seen = defaultdict(set)
     edition_seen = set()
     matched_records = set()
+    corroborated_tracks = defaultdict(list)
     for key, release in editions.items():
         options = dict(by_title.get(name_key(release["title"]),{}))
         options.update({d:by_id[d] for d in ids(release["links"],"release") if d in by_id})
@@ -86,6 +87,11 @@ def verify_artist(mb, db, artist, source_artists, source_releases, facts, correc
                     rec = release["tracks"][a].get("recording")
                     if rec in records and (external_id in (peer["tracks"][b]["credits"] or peer["credits"])):
                         matched_records.add(rec)
+                        if evidence["id"] == result["id"] or (result["status"] == "full" and not result["conflicts"] and
+                                                              evidence["status"] != "ambiguous"):
+                            track = release["tracks"][a].get("track")
+                            if track:
+                                corroborated_tracks[track].append(result["id"])
     duplicate_decisions = []
     for key,value in events["duplicate"].items():
         found = db.execute(text("""
@@ -117,6 +123,7 @@ def verify_artist(mb, db, artist, source_artists, source_releases, facts, correc
                     and (placement or {}).get("decision") not in {"rejected","disputed"})
             compact_release = {k:v for k,v in release.items() if k!="tracks"}
             alternatives.append(pos | {"eligible":good,"authorship":proof,"release":compact_release,
+                "discogs_track_releases":sorted(set(corroborated_tracks.get(pos["track"], ()))),
                 "source_match":release_results[pos["edition"]]["status"],"placement":placement,
                 "spotify":availability(release["links"]+row["links"],
                     [x["observation"] for x in editorial if x["kind"]=="spotify" and x["edition"]==pos["edition"]],
@@ -138,10 +145,15 @@ def verify_artist(mb, db, artist, source_artists, source_releases, facts, correc
             risks.append(selection_reason)
         if conflict and not preliminary:
             risks.append("credit_conflict")
+        excluded = (excluded_manually or any((active[s] or {}).get("decision")=="rejected" for s in negative)
+                    or "video_recording" in warnings or ("bootleg_only" in row["reasons"]
+                        and not any(p["release"]["status"]=="Official" for p in alternatives)))
+        metadata_risks = sorted(set(risks))
+        metadata_decision = ("exclude" if excluded else "alternative" if rid in roots
+                             else "review" if metadata_risks else "clear")
         if current_reason=="independent_releases_tied":
             risks.append(current_reason)
-        if excluded_manually or any((active[s] or {}).get("decision")=="rejected" for s in negative) or "video_recording" in warnings or (
-            "bootleg_only" in row["reasons"] and not any(p["release"]["status"]=="Official" for p in alternatives)):
+        if excluded:
             decision = "EXCLUDE_RECOMMENDED"
         elif rid in roots:
             decision = "CANONICAL_ALTERNATIVE"
@@ -161,6 +173,7 @@ def verify_artist(mb, db, artist, source_artists, source_releases, facts, correc
         results.append({"mbid":rid,"title":row["title"],"credit_mbids":row["credit"],"duration":row["duration"],
             "versions":sorted(version(row["title"])),"original":row["status"],"original_reasons":row["reasons"],
             "decision":decision,"risks":sorted(set(risks)),"published":rid in published,"discogs_matched":rid in matched_records,
+            "metadata_decision":metadata_decision,"metadata_risks":metadata_risks,
             "discogs_status":"MATCHED" if rid in matched_records else "NOT_FOUND_IN_DISCOGS" if external_id else "NOT_ASSESSED",
             "existence":"corroborated" if rid in matched_records else "musicbrainz_documented",
             "authorship":"confirmed" if preliminary else "conflict" if conflict else "unverified",

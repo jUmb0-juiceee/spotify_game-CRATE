@@ -15,7 +15,7 @@ from .musicbrainz import MusicBrainz, database, extract_relationships, fingerpri
 from .reporting import generate
 from .storage import key_for, open_store
 
-VERSION = "8.0.3"
+VERSION = "8.1.2"
 DEFAULTS = {"markets":["US","GB","DE"],"spotify_max_age_days":7,"duration_tolerance_ms":2500,"max_artists":32,
             "discogs":True}
 ROOT = Path(__file__).resolve().parents[1]

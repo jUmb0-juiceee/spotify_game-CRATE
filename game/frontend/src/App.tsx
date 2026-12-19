@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { setupTelegram, telegram } from "./telegram";
 import { CatalogAdmin } from "./CatalogAdmin";
+import { PlayerCatalog } from "./PlayerCatalog";
 
 type User = { id: string; telegram_user_id: string; first_name: string; username: string | null; role: "user" | "admin" };
 
@@ -16,7 +17,7 @@ async function api(path: string, method = "GET", body?: unknown) {
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [page, setPage] = useState<"home" | "profile" | "catalog">("home");
+  const [page, setPage] = useState<"catalog" | "profile" | "admin">("catalog");
   const [dev, setDev] = useState(false);
   const [status, setStatus] = useState("Выполняем вход…");
   const [busy, setBusy] = useState(false);
@@ -45,9 +46,9 @@ export function App() {
   useEffect(() => {
     const back = telegram()?.BackButton;
     if (!back || page !== "profile") return;
-    const home = () => setPage("home");
-    back.show(); back.onClick(home);
-    return () => { back.offClick(home); back.hide(); };
+    const catalog = () => setPage("catalog");
+    back.show(); back.onClick(catalog);
+    return () => { back.offClick(catalog); back.hide(); };
   }, [page]);
 
   async function localLogin() {
@@ -59,25 +60,40 @@ export function App() {
 
   async function logout() {
     setBusy(true);
-    try { await api("/auth/logout", "POST"); setUser(null); setPage("home"); setStatus("Вы вышли. Откройте CRATE снова для входа."); }
+    try { await api("/auth/logout", "POST"); setUser(null); setPage("catalog"); setStatus("Вы вышли. Откройте CRATE снова для входа."); }
     catch { setStatus("Не удалось завершить сеанс. Повторите попытку."); }
     finally { setBusy(false); }
   }
 
-  return <main>
-    {page !== "catalog" && <header><span>CRATE</span>{user && <nav aria-label="Разделы">
-      <button aria-current={page === "home" ? "page" : undefined} onClick={() => setPage("home")}>Главная</button>
-      <button aria-current={page === "profile" ? "page" : undefined} onClick={() => setPage("profile")}>Профиль</button>
-      {user.role === "admin" && <button onClick={() => setPage("catalog")}>Управление каталогом</button>}
-    </nav>}</header>}
+  if (!user) return <main className="login">
+    <header><span>CRATE</span></header>
     {status && <p role="status">{status}</p>}
-    {!user && dev && <button disabled={busy} onClick={localLogin}>Войти локально</button>}
-    {user && page === "home" && <section><h1>Привет, {user.first_name}</h1><p>Добро пожаловать в CRATE</p><button onClick={() => setPage("profile")}>Открыть профиль</button></section>}
-    {user && page === "profile" && <section><h1>Профиль</h1><dl>
-      <dt>Имя</dt><dd>{user.first_name}</dd>
-      {user.username && <><dt>Telegram</dt><dd>@{user.username}</dd></>}
-      <dt>Роль</dt><dd>{user.role === "admin" ? "Администратор" : "Игрок"}</dd>
-    </dl><button disabled={busy} onClick={logout}>Выйти</button></section>}
-    {user?.role === "admin" && page === "catalog" && <CatalogAdmin close={() => setPage("home")} />}
+    {dev && <button disabled={busy} onClick={localLogin}>Войти локально</button>}
   </main>;
+
+  if (user.role === "admin" && page === "admin") return <main className="admin-mode">
+    <CatalogAdmin close={() => setPage("catalog")} />
+  </main>;
+
+  return <div className="player-shell">
+    <aside className="player-sidebar">
+      <strong className="player-brand">CRATE</strong>
+      <nav aria-label="Разделы">
+        <button aria-current={page === "catalog" ? "page" : undefined} onClick={() => setPage("catalog")}>Каталог</button>
+        <button disabled title="Раздел пока недоступен">Коллекция</button>
+        <button disabled title="Раздел пока недоступен">Паки</button>
+        <button aria-current={page === "profile" ? "page" : undefined} onClick={() => setPage("profile")}>Профиль</button>
+      </nav>
+      {user.role === "admin" && <button className="player-admin" onClick={() => setPage("admin")}>Режим администратора</button>}
+    </aside>
+    <main className="player-main">
+      {status && <p role="status">{status}</p>}
+      {page === "catalog" && <PlayerCatalog />}
+      {page === "profile" && <section><h1>Профиль</h1><dl>
+        <dt>Имя</dt><dd>{user.first_name}</dd>
+        {user.username && <><dt>Telegram</dt><dd>@{user.username}</dd></>}
+        <dt>Роль</dt><dd>{user.role === "admin" ? "Администратор" : "Игрок"}</dd>
+      </dl><button disabled={busy} onClick={logout}>Выйти</button></section>}
+    </main>
+  </div>;
 }

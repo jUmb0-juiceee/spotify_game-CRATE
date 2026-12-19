@@ -10,12 +10,12 @@ body {
 
 main {
   margin-inline: auto;
-  max-width: 32rem;
   padding: max(1.25rem, var(--tg-content-safe-area-inset-top, env(safe-area-inset-top)))
     max(1.25rem, var(--tg-content-safe-area-inset-right, env(safe-area-inset-right)))
     max(1.25rem, var(--tg-content-safe-area-inset-bottom, env(safe-area-inset-bottom)))
     max(1.25rem, var(--tg-content-safe-area-inset-left, env(safe-area-inset-left)));
 }
+.login { max-width: 32rem; }
 
 body { background: var(--tg-theme-bg-color, Canvas); color: var(--tg-theme-text-color, CanvasText); }
 header, nav { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }

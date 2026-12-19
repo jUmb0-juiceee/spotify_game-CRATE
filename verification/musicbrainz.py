@@ -190,15 +190,15 @@ class MusicBrainz:
                         positions[rid].append(track)
         if editions:
             stream = db.execution_options(yield_per=1000).execute(text("""
-                SELECT e.mbid::text,p.recording_mbid::text,p.title,p.duration_ms
+                SELECT e.mbid::text,p.recording_mbid::text,p.mbid::text,p.title,p.duration_ms
                 FROM review.editions e JOIN review.positions p ON p.edition_mbid=e.mbid
                 WHERE e.complete AND e.mbid=ANY(CAST(:editions AS uuid[]))
                 ORDER BY e.mbid,p.disc,p.position,p.mbid
             """),{"editions":list(editions)})
-            for eid,rid,title,leng in stream:
+            for eid,rid,tid,title,leng in stream:
                 entry = editions[eid]
                 if not entry["complete"]:
                     entry["tracks"] = []
                     entry["complete"] = True
-                entry["tracks"].append({"recording":rid,"title":title,"duration":leng})
+                entry["tracks"].append({"recording":rid,"track":tid,"title":title,"duration":leng})
         return records, editions, positions
