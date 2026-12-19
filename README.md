@@ -63,6 +63,7 @@ Invoke-RestMethod http://127.0.0.1:8000/api/health/ready
 - [Административная панель и ручная проверка каталога](docs/CATALOG_ADMIN.md)
 - [Импорт каталога](docs/IMPORT.md)
 - [Контрольная выборка и отчёты](docs/CONTROL_SAMPLE.md)
+- [Автоматическая модерация и локальные отчёты](docs/MODERATION.md)
 - [Управляемый каталог артистов и сводка этапа 5](docs/ARTIST_CATALOG.md)
 - [Источники и лицензии](docs/SOURCES.md)
 - [Решения](docs/DECISIONS.md)
