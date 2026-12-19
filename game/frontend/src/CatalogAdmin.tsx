@@ -8,8 +8,8 @@ import { RecordingList, RecordingDetail } from "./catalog/Recordings";
 import { Duplicates, PairDetail, Requests, History } from "./catalog/Secondary";
 import "./catalog.css";
 
-export function CatalogAdmin({ close }: { close: () => void }) {
-  const [stack, setStack] = useState([{ screen: { kind: "overview" } as Screen, id: 0, scroll: 0 }]);
+export function CatalogAdmin({ close, initial = { kind: "overview" } }: { close: () => void; initial?: Screen }) {
+  const [stack, setStack] = useState([{ screen: initial, id: 0, scroll: 0 }]);
   const [revision, setRevision] = useState(0);
   const [confirmation, setConfirmation] = useState<Payload>();
   const [comment, setComment] = useState("");
@@ -92,7 +92,7 @@ export function CatalogAdmin({ close }: { close: () => void }) {
     <div className="cr-bar">
       {!telegram()?.initData && <button className="cr-icon" aria-label="Назад" onClick={back}>‹</button>}
       <span>{active.screen.kind === "overview" ? "CRATE" : "Каталог CRATE"}</span>
-      <button className="cr-text" onClick={close}>В пользовательский каталог</button>
+      <button className="cr-text" onClick={close}>К модерации</button>
       {message && <span role="status">{message}</span>}
     </div>
     {stack.map(entry => <Activity key={entry.id} mode={entry.id === active.id ? "visible" : "hidden"}>

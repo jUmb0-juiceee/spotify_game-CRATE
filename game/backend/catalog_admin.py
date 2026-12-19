@@ -63,8 +63,6 @@ ARTIST_STATS = """
     ), counts AS (
         SELECT artist_id,count(*) AS total,
           count(*) FILTER (WHERE available) AS available,
-          count(*) FILTER (WHERE admission='approved' AND relation IS DISTINCT FROM 'rejected'
-                            AND existence IS DISTINCT FROM 'rejected') AS approved,
           count(*) FILTER (WHERE issue OR relation='disputed' OR existence='disputed' OR
             admission='disputed' OR (automatic='review' AND admission IS NULL)) AS disputed,
           count(*) FILTER (WHERE admission IN ('approved','rejected') OR relation='rejected'
@@ -81,7 +79,7 @@ ARTIST_STATS = """
                        WHERE seen.artist_id=a.id AND seen.mbid::text=change.target))
           )) AS reviewed_at,
           coalesce(counts.total,0) AS total, coalesce(counts.available,0) AS available,
-          coalesce(counts.approved,0) AS approved, coalesce(counts.disputed,0) AS disputed,
+          coalesce(playable.approved,0) AS approved, coalesce(counts.disputed,0) AS disputed,
           coalesce(counts.decided,0) AS decided,
           EXISTS (SELECT 1 FROM review.events WHERE scope='request' AND context=a.id::text) OR EXISTS (
               SELECT 1 FROM review.latest WHERE scope='edition_progress' AND context=a.id::text
@@ -91,6 +89,8 @@ ARTIST_STATS = """
         FROM music.artist_catalog ca JOIN music.artists a ON a.id=ca.artist_id
         LEFT JOIN music.external_identifiers x ON x.artist_id=a.id AND x.identifier_type='mbid' AND x.state='active'
         LEFT JOIN counts ON counts.artist_id=a.id
+        LEFT JOIN (SELECT artist_id,count(*) AS approved FROM review.playable_catalog GROUP BY artist_id) playable
+            ON playable.artist_id=a.id
         LEFT JOIN review.latest v ON v.scope='artist_progress' AND v.target=a.id::text
     ), artists AS (
         SELECT *, CASE WHEN saved_status='verified' AND (total=0 OR decided<total OR disputed>0 OR needs_followup)
@@ -146,7 +146,7 @@ def statistics(request: Request):
               (SELECT count(*) FROM review.candidates WHERE automatic='accepted') AS auto_accepted,
               (SELECT count(*) FROM review.candidates WHERE automatic='review') AS auto_disputed,
               (SELECT count(*) FROM review.candidates WHERE automatic='excluded') AS auto_excluded,
-              (SELECT count(*) FROM review.latest WHERE scope='admission' AND value->>'decision'='approved') AS approved,
+              (SELECT count(DISTINCT recording_mbid) FROM review.playable_catalog) AS approved,
               (SELECT count(*) FROM review.candidates c LEFT JOIN review.latest a
                  ON a.scope='admission' AND a.target=c.mbid::text
                  WHERE coalesce(a.value->>'decision',c.automatic) IN ('disputed','review')) AS disputed,
@@ -374,6 +374,13 @@ def recording(request: Request, mbid: UUID, artist_id: int = 0, offset: Page = 0
             FROM review.automated_catalog m JOIN music.artists a ON a.id=m.artist_id
             WHERE m.mbid=:mbid ORDER BY a.name
         """, mbid=mbid)
+        record["provenance"] = rows(db, """
+            SELECT s.source,s.payload->>'source' AS kind,s.imported_at
+            FROM review.supplements s
+            WHERE s.payload->'tracks' @> jsonb_build_array(jsonb_build_object('recording',CAST(:mbid AS text)))
+            ORDER BY s.imported_at DESC LIMIT 20
+        """, mbid=mbid)
+        record["catalog_status"] = one(db, "SELECT status,source FROM review.catalog_status WHERE mbid=:mbid", mbid=mbid)
         links = rows(db, """
             SELECT p.mbid AS track_mbid, e.mbid, e.title,e.dates,e.group_mbid,p.disc,p.number,
               e.published, a.artist_id AS artist_id, m.id AS version,m.value->>'decision' AS placement
@@ -391,6 +398,7 @@ def recording(request: Request, mbid: UUID, artist_id: int = 0, offset: Page = 0
             AND l.context=a.artist_id::text WHERE a.mbid=:mbid ORDER BY x.name
         """, mbid=mbid)
         evidence = one(db, "SELECT evidence,run_id,source_id FROM review.candidates WHERE mbid=:mbid", mbid=mbid)
+        record["external_recording"] = evidence["source_id"] > 0 or any(p["kind"]=="musicbrainz" for p in record["provenance"])
         return {"recording": record, "artists": membership, **evidence, **page(links, offset)}
 
 

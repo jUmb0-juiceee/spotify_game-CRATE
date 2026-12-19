@@ -80,14 +80,15 @@ def verify_artist(mb, db, artist, source_artists, source_releases, facts, correc
         release_results[key] = evidence
         for result in evidence["matches"]:
             peer = by_id[result["id"]]
-            if evidence["id"] == result["id"] or (external_id and result["status"] == "full" and release["complete"]):
+            equivalent = result["id"] in evidence["equivalent_ids"]
+            if evidence["id"] == result["id"] or equivalent or (external_id and result["status"] == "full" and release["complete"]):
                 edition_seen.add(result["id"])
                 for a,b in result["aligned"]:
                     seen[result["id"]].add(b)
                     rec = release["tracks"][a].get("recording")
                     if rec in records and (external_id in (peer["tracks"][b]["credits"] or peer["credits"])):
                         matched_records.add(rec)
-                        if evidence["id"] == result["id"] or (result["status"] == "full" and not result["conflicts"] and
+                        if evidence["id"] == result["id"] or (equivalent and a in evidence["master_tracks"]) or (result["status"] == "full" and not result["conflicts"] and
                                                               evidence["status"] != "ambiguous"):
                             track = release["tracks"][a].get("track")
                             if track:

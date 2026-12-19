@@ -28,6 +28,14 @@ TRACK_EVIDENCE = """
 """
 
 
+def main_release_credit(members):
+    """Keep ordered lead and joint credits before the first explicit guest join."""
+    for mbid, phrase in members:
+        yield mbid
+        if phrase.strip().casefold() in FEATURED_JOIN_PHRASES:
+            break
+
+
 def _members(connection, credit):
     rows = connection.execute(
         """

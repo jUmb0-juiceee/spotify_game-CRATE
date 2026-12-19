@@ -52,6 +52,9 @@ export type Recording = {
   existence: string | null; existence_version: Version; duplicate_flag: string | null; flag_version: Version;
   canonical: string | null; published_admission: boolean | null;
   playable?: { artist_id: number; artist: string; release_id: string; release_title: string; manual: boolean }[];
+  external_recording?: boolean;
+  catalog_status?: { status: "admitted" | "excluded" | "pending"; source: string | null };
+  provenance?: { source: string; kind: string; imported_at: string }[];
   moderation?: {
     artist: string; allow_automatic: boolean; discogs: number[];
     evidence: { metadata_decision: string; risks: string[]; discogs_status: string; authorship_conflict: boolean };

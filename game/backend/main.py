@@ -11,6 +11,8 @@ from .config import AppSettings
 from .auth import router
 from .catalog_admin import router as catalog_admin_router
 from .catalog import router as catalog_router
+from .catalog_workspace import router as catalog_workspace_router
+from .catalog_ingest import router as catalog_ingest_router
 
 
 READINESS_QUERY = text(
@@ -43,6 +45,8 @@ app = FastAPI(title="CRATE API", lifespan=lifespan)
 app.include_router(router)
 app.include_router(catalog_admin_router)
 app.include_router(catalog_router)
+app.include_router(catalog_workspace_router)
+app.include_router(catalog_ingest_router)
 
 
 @app.middleware("http")

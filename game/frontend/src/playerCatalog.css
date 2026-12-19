@@ -88,6 +88,37 @@
   overflow-wrap: anywhere;
 }
 .player-tracks li span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.player-tracks-admin li { grid-template-columns: 2rem minmax(0,1fr) 3rem 4.65rem; align-items: center; }
+.player-tracks-admin li > span:nth-child(3) { text-align: right; font-variant-numeric: tabular-nums; }
+.player-votes { display: flex; gap: .3rem; justify-content: flex-end; }
+.player-vote {
+  min-width: 2rem; min-height: 2rem; padding: 0;
+  border: 0; border-radius: .45rem; color: var(--muted); font-weight: 750;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.player-vote-admitted[aria-pressed="true"] { color: light-dark(#126341,#92e2b9); background: light-dark(#dff4e8,#213d30); }
+.player-vote-excluded[aria-pressed="true"] { color: light-dark(#a42838,#ff9cab); background: light-dark(#fce4e7,#44262d); }
+.player-moderation, .player-tool-links { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
+.player-moderation { margin-bottom: .85rem; }
+.player-moderation-progress { display: grid; gap: .2rem; font-size: .82rem; padding-right: .55rem; }
+.player-moderation-progress progress { width: 7rem; height: .42rem; accent-color: light-dark(#177450,#8fdfb7); }
+.player-action, .player-tool-links button, .player-tool-form button {
+  border: 0; min-height: 2.2rem; padding: .5rem .75rem; font-size: .85rem;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.player-conflicts { padding: .55rem .85rem; border-radius: .55rem; background: var(--subtle); }
+.player-conflicts p { margin: .2rem 0; }
+.player-tools { margin-top: 1.5rem; border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); padding-block: .9rem; }
+.player-tools summary { width: fit-content; cursor: pointer; font-weight: 650; }
+.player-tools details, .player-tool-links { margin-block: .75rem; }
+.player-tool-form { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap: .7rem; margin-block: .8rem 1rem; }
+.player-tool-form label { display: grid; gap: .25rem; font-size: .86rem; }
+.player-tool-form label.player-check { display: flex; align-items: center; gap: .5rem; }
+.player-tool-form input:not([type="checkbox"]), .player-tools select {
+  box-sizing: border-box; max-width: 100%; padding: .5rem; font: inherit; color: inherit;
+  border: 1px solid color-mix(in srgb,currentColor 20%,transparent); border-radius: .4rem; background: var(--surface);
+}
+.player-filters { flex-wrap: wrap; }
 @media (min-width: 1100px) { .player-releases { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 @media (min-width: 1450px) { .player-releases { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
 @media (max-width: 850px) {

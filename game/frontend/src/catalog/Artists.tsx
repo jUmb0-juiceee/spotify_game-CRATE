@@ -36,7 +36,7 @@ export function Overview({ open, revision }: Options) {
         <dl className="cr-facts">
           <div><dt>Проверено исполнителей</dt><dd>{stats.verified} / {stats.artists}</dd></div>
           <div><dt>Дискографии</dt><dd>{stats.imported} · ожидают {stats.awaiting_import}</dd></div>
-          <div><dt>Допуск записей</dt><dd>{stats.approved} утверждено · {stats.recordings} опубликовано</dd></div>
+          <div><dt>Допуск записей</dt><dd>{stats.approved} в пользовательском каталоге</dd></div>
           <div><dt>Спорные / исключённые кандидаты</dt><dd>{stats.disputed} / {stats.rejected}</dd></div>
           <div><dt>Дубликаты / заявки</dt><dd>{stats.duplicates} / {stats.requests}</dd></div>
         </dl>
@@ -130,7 +130,7 @@ export function ArtistDetail({ id, open, action, revision }: Options & { id: num
       {artist.mbid && <Source kind="artist" id={artist.mbid} />}
       {artist.country_code && <p>Страна: {artist.country_code}</p>}
       {artist.aliases.length > 0 && <p>Псевдонимы: {artist.aliases.join(", ")}</p>}
-      <p>Допуск записей: {artist.approved} утверждено · {artist.decided} с решением из {artist.total}</p>
+      <p>Допуск записей: {artist.approved} в каталоге · {artist.decided} с ручным решением из {artist.total}</p>
       {artist.disputed > 0 && <p>Спорные случаи по записям: {artist.disputed}</p>}
       {artist.reviewed_at && <small>Последнее изменение {new Date(artist.reviewed_at).toLocaleString("ru")}</small>}
       {artist.import_status === "imported" && <ProgressButtons current={artist.version ? artist.review_status : null} update={decision => {

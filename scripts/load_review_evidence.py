@@ -14,9 +14,12 @@ from game.backend.config import DatabaseSettings
 
 
 def copy_rows(db, table, columns, rows):
-    with db.cursor().copy(f"COPY review.{table} ({columns}) FROM STDIN") as copy:
+    temporary = f"stage_review_{table}"
+    db.execute(f"CREATE TEMP TABLE {temporary} (LIKE review.{table} INCLUDING DEFAULTS) ON COMMIT DROP")
+    with db.cursor().copy(f"COPY {temporary} ({columns}) FROM STDIN") as copy:
         for row in rows:
             copy.write_row(row)
+    db.execute(f"INSERT INTO review.{table} ({columns}) SELECT {columns} FROM {temporary} ON CONFLICT DO NOTHING")
 
 
 def transfer(source, db):
@@ -28,12 +31,6 @@ def transfer(source, db):
     if not run:
         raise ValueError("No matching completed import run")
     db.execute("SELECT pg_advisory_xact_lock(720071)")
-    existing = db.execute("SELECT DISTINCT run_id FROM review.candidates").fetchall()
-    if existing:
-        if existing != [run]:
-            raise ValueError("Review evidence already belongs to a different import")
-        return db.execute("SELECT automatic,count(*) FROM review.candidates GROUP BY 1").fetchall()
-
     artists = dict(db.execute("""
         SELECT x.value, a.artist_id FROM music.artist_catalog a JOIN music.external_identifiers x
         ON x.artist_id=a.artist_id AND x.identifier_type='mbid' AND x.state='active'
@@ -50,6 +47,7 @@ def transfer(source, db):
         source_isrc.setdefault(key, []).append(code)
     membership = set()
     pairs = {}
+    counts = {}
     keys = dict(source.execute("SELECT id,gid FROM recording"))
 
     def candidates():
@@ -61,6 +59,7 @@ def transfer(source, db):
             key, mbid, title, credit, length, raw = fields
             evidence = json.loads(raw)
             status = evidence["status"]
+            counts[status] = counts.get(status, 0) + 1
             if status == "accepted" and mbid not in published["recording"]:
                 raise ValueError("Accepted recording missing from the published catalog")
             seed_ids = set(evidence["unconfirmed_seed_ids"])
@@ -135,7 +134,6 @@ def transfer(source, db):
         group_artists.setdefault((artist,str(group)), True)
     copy_rows(db, "artist_groups", "artist_id,group_mbid,collaboration",
               ((*key, collaborative) for key, collaborative in group_artists.items()))
-    counts = dict(db.execute("SELECT automatic,count(*) FROM review.candidates GROUP BY 1").fetchall())
     expected = json.loads(source.execute("SELECT counters FROM phases WHERE phase='validation'").fetchone()[0])
     if any(counts.get(key, 0) != value for key, value in expected.items()) or sum(counts.values()) != sum(expected.values()):
         raise ValueError("Assessment totals do not match the completed validation phase")

@@ -79,11 +79,16 @@ export function RecordingDetail({ mbid, artist, open, action, revision }: Option
         <h1>{r.title}</h1>
         <p className="cr-muted">{r.credit || "Кредиты неизвестны"} · {duration(r.duration_ms)}</p>
         <details className="cr-details"><summary>Данные источника</summary>
-          <Source kind="recording" id={mbid} />
+          {r.external_recording !== false && <Source kind="recording" id={mbid} />}
+          {r.provenance?.map(entry => <p key={entry.source + entry.imported_at}>
+            <a href={entry.source} target="_blank" rel="noreferrer">{entry.kind === "manual" ? "Источник ручного добавления" : "Источник импорта MusicBrainz"}</a>
+          </p>)}
           <p>ISRC: {r.isrcs.join(", ") || "не указан"}</p>
           <p>{label(r.automatic)}{r.reasons.length ? ` · ${r.reasons.map(label).join(" · ")}` : ""}</p>
         </details>
-        <h2>Допуск записи</h2><p>{label(r.admission)}</p>
+        <h2>Допуск записи</h2><p>{r.catalog_status ? {
+          admitted: "Допущена", excluded: "Исключена", pending: "Не проверена",
+        }[r.catalog_status.status] : label(r.admission)}</p>
         {Boolean(r.playable?.length) && <ul>{r.playable?.map(entry => <li key={entry.artist_id}>
           В каталоге · {entry.artist} · {entry.release_title} · {entry.manual ? "вручную" : "автоматически"}
         </li>)}</ul>}

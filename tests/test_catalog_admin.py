@@ -310,7 +310,10 @@ def test_playable_catalog_reapply_and_live_manual_decisions(api, tmp_path):
 
     assert apply(True)["changed"] == 2
     assert client.get(path).json()["tracks"] == [{"title": "Guest Track", "duration_ms": 120000}]
-    assert [item["id"] for item in client.get(f"/api/catalog/discography?artist={artist}").json()["releases"]] == [k["alt"]]
+    cards = client.get(f"/api/catalog/discography?artist={artist}").json()["releases"]
+    assert [(item["id"], item["guest"]) for item in cards] == [(k["group"], True)]
+    review_path = f"/api/admin/workspace/releases/{k['group']}?artist={artist}"
+    assert {track["id"]:track["status"] for track in client.get(review_path).json()["tracks"]}[k["clean"]] == "admitted"
     version = decide("rejected", version)
     assert client.get(path).status_code == 404
     assert apply(True)["changed"] == 0
@@ -325,3 +328,92 @@ def test_playable_catalog_reapply_and_live_manual_decisions(api, tmp_path):
     assert client.get(ADMIN + f"/recordings/{k['clean']}").status_code == 403
     assert client.post(decision_path, headers=headers,
                        json={"scope": "admission", "decision": "rejected", "version": version}).status_code == 403
+
+
+def test_supplement_grouping_batch_and_live_decisions(api, monkeypatch):
+    client, engine, k = api
+    artist = k["other"]
+    person = k["other_mbid"]
+    group, same, first, deluxe, peer, song, bonus, manual_id = [str(uuid4()) for _ in range(8)]
+    positions = [str(uuid4()) for _ in range(4)]
+    headers = {"Origin": ORIGIN}
+    payloads = {first: [(positions[0], song, "Novel song")], deluxe: [
+        (positions[1], song, "Novel song"), (positions[2], bonus, "Unique bonus")],
+        peer: [(positions[3], song, "Novel song")]}
+    credit = [{"artist": {"id": person}, "name": "Guest Admin Fixture", "joinphrase": ""}]
+
+    def fake_fetch(path, **params):
+        if path.startswith("release-group/"):
+            return {"title": "New album", "primary-type": "Album", "artist-credit": credit}
+        if path == "release":
+            return {"release-count":3, "releases":[{"id":key} for key in payloads]}
+        key = path.split("/")[1]
+        tracks = [{"id":track, "title":title, "position":number, "number":str(number), "artist-credit":credit,
+                   "recording":{"id":mbid, "title":title, "length":120000, "artist-credit":credit}}
+                  for number, (track,mbid,title) in enumerate(payloads[key],1)]
+        return {"title": "New album (deluxe)" if key == deluxe else "New album", "artist-credit": credit,
+                "release-group":{"id":same if key==peer else group}, "status":"Official", "date":"2026-03-03",
+                "media":[{"tracks":tracks,"track-count":len(tracks),"position":1}]}
+
+    monkeypatch.setattr("game.backend.catalog_ingest.fetch", fake_fetch)
+    ingest = "/api/admin/ingest"
+    workspace = "/api/admin/workspace"
+    try:
+        results = client.post(ingest + "/refresh", headers=headers, json={"artist": artist}).json()
+        assert results == {"changed": 3, "next": None}
+        assert client.post(ingest + "/refresh", headers=headers, json={"artist":artist,"recheck":True}).json()["changed"] == 0
+        root = min(group, same)
+        path = f"/api/catalog/releases/{root}?artist={artist}"
+        tracks_path = workspace + f"/releases/{root}?artist={artist}"
+        assert client.get(path).status_code == 404
+        admin_tracks = client.get(tracks_path).json()["tracks"]
+        assert {track["title"] for track in admin_tracks} == {"Novel song", "Unique bonus"}
+        first_track = next(track for track in admin_tracks if track["id"] == song)
+        deny = client.post(workspace + f"/recordings/{song}", headers=headers, json={
+            "artist":artist,"track":first_track["track"],"version":None,"decision":"rejected"})
+        assert deny.status_code == 200, deny.text
+        vote = client.post(workspace + f"/releases/{root}/admit-pending", headers=headers, json={"artist":artist})
+        assert vote.status_code == 200 and [c["id"] for c in vote.json()["changes"]] == [bonus], vote.text
+        assert [t["title"] for t in client.get(path).json()["tracks"]] == ["Unique bonus"]
+        assert client.post(workspace + "/undo", headers=headers, json={"changes":vote.json()["changes"]}).status_code == 200
+        assert client.get(path).status_code == 404
+        assert client.post(workspace + "/undo", headers=headers, json={"changes":deny.json()["changes"]}).status_code == 200
+        assert client.post(workspace + f"/releases/{root}/admit-pending", headers=headers,
+                           json={"artist":artist}).status_code == 200
+        assert {t["title"] for t in client.get(path).json()["tracks"]} == {"Novel song","Unique bonus"}
+        cards = client.get(f"/api/catalog/discography?artist={artist}").json()["releases"]
+        assert [(card["id"],card["guest"]) for card in cards if card["title"]=="New album"] == [(root,False)]
+        manual_data = {"artist":artist,"edition":deluxe,"title":"New album","track":"Manual addition",
+                       "recording":manual_id,"position":3,"source":"https://example.test/label","confirmed":True}
+        assert client.post(ingest + "/manual", headers=headers, json=manual_data).json()["changed"] == 1
+        assert client.post(ingest + "/manual", headers=headers, json=manual_data).json()["changed"] == 0
+        assert any(t["id"]==manual_id and t["status"]=="pending" for t in client.get(tracks_path).json()["tracks"])
+        assert {t["title"] for t in client.get(path).json()["tracks"]} == {"Novel song","Unique bonus"}
+        with engine.begin() as db:
+            db.execute(text("UPDATE game.users SET role='user' WHERE telegram_user_id=431223"))
+        assert client.post(ingest + "/refresh", headers=headers, json={"artist":artist}).status_code == 403
+        assert client.post(workspace + f"/releases/{root}/admit-pending", headers=headers,
+                           json={"artist":artist}).status_code == 403
+    finally:
+        with engine.begin() as db:
+            extra_positions = db.scalars(text("SELECT mbid::text FROM review.positions WHERE recording_mbid=:mbid"),
+                                         {"mbid":UUID(manual_id)}).all()
+            params = dict(groups=[group,same], editions=[first,deluxe,peer], songs=[song,bonus,manual_id],artist=artist,
+                          entities=[group,same,first,deluxe,peer,song,bonus,manual_id,*positions,*extra_positions])
+            for statement in (
+                "DELETE FROM review.events WHERE target=ANY(:songs)",
+                "DELETE FROM review.duplicate_pairs WHERE left_mbid=ANY(CAST(:songs AS uuid[])) OR right_mbid=ANY(CAST(:songs AS uuid[]))",
+                "DELETE FROM review.group_links WHERE member=ANY(CAST(:groups AS uuid[])) OR representative=ANY(CAST(:groups AS uuid[]))",
+                "DELETE FROM review.source_credits WHERE mbid=ANY(CAST(:entities AS uuid[]))",
+                "DELETE FROM review.positions WHERE edition_mbid=ANY(CAST(:editions AS uuid[]))",
+                "DELETE FROM review.editions WHERE mbid=ANY(CAST(:editions AS uuid[]))",
+                "DELETE FROM review.artist_groups WHERE group_mbid=ANY(CAST(:groups AS uuid[]))",
+                "DELETE FROM review.groups WHERE mbid=ANY(CAST(:groups AS uuid[]))",
+                "DELETE FROM review.candidate_artists WHERE mbid=ANY(CAST(:songs AS uuid[]))",
+                "DELETE FROM review.candidates WHERE mbid=ANY(CAST(:songs AS uuid[]))",
+                "DELETE FROM review.supplements WHERE artist_id=:artist",
+                """DELETE FROM music.import_runs WHERE source_snapshot_id IN (
+                    SELECT id FROM music.source_snapshots WHERE source_name='crate-supplement')""",
+                "DELETE FROM music.source_snapshots WHERE source_name='crate-supplement'",
+            ):
+                db.execute(text(statement), params)

@@ -76,12 +76,14 @@ def apply_report(db, report, artists):
         cursor.execute("""
             SELECT (SELECT count(*) FROM moderation_input),
                    (SELECT count(*) FROM moderation_mapped),
-                   (SELECT count(*) FROM review.candidate_artists
-                    WHERE artist_id IN (SELECT DISTINCT artist_id FROM moderation_mapped))
+                   (SELECT count(*) FROM review.candidate_artists member JOIN review.candidates c USING(mbid)
+                    WHERE c.source_id>0 AND artist_id IN (SELECT DISTINCT artist_id FROM moderation_mapped)
+                      AND NOT EXISTS (SELECT 1 FROM moderation_mapped mapped
+                                      WHERE mapped.artist_id=member.artist_id AND mapped.mbid=member.mbid))
         """)
-        submitted, mapped, stored = cursor.fetchone()
-        if submitted != mapped or mapped != stored:
-            raise ValueError(f"Report and PostgreSQL artist selections differ ({submitted=}, {mapped=}, {stored=})")
+        submitted, mapped, missing = cursor.fetchone()
+        if submitted != mapped or missing:
+            raise ValueError(f"Report and PostgreSQL artist selections differ ({submitted=}, {mapped=}, {missing=})")
         cursor.execute("""
             INSERT INTO review.automated_catalog AS old
                 (artist_id,mbid,run_key,evidence,placements,allow_automatic)

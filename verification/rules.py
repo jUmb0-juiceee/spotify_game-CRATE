@@ -115,8 +115,13 @@ def match_release(mb, candidates, artist_id, tolerance):
     exact = [r for r in results if r["verified_edition"]]
     linked = [r for r in exact if "direct_link" in r["signs"]]
     exact = linked or exact
-    return {"status":"matched" if len(exact)==1 else "ambiguous" if exact else "group_candidate" if results else "not_found",
-            "id":exact[0]["id"] if len(exact)==1 else None,"matches":results}
+    masters = {r["master"] for r in exact}
+    equivalent = len(exact)>1 and len(masters)==1 and bool(next(iter(masters))) and all(r["aligned"] for r in exact)
+    shared = set.intersection(*({a for a,_ in r["aligned"]} for r in exact)) if equivalent else set()
+    return {"status":"matched" if len(exact)==1 else "master_equivalent" if shared else
+                     "ambiguous" if exact else "group_candidate" if results else "not_found",
+            "id":exact[0]["id"] if len(exact)==1 else None,"matches":results,
+            "master_tracks":sorted(shared),"equivalent_ids":[r["id"] for r in exact] if shared else []}
 
 
 def attribution(recording, position, artist):
